@@ -37,6 +37,10 @@ cadascun.
 |---|---|
 | ![Paràmetres](screenshots/parametros.png) | ![Visió](screenshots/check-vision.png) |
 
+La interfície en català:
+
+![Interfície en català](screenshots/catala.png)
+
 ## Requisits
 
 - Windows 10/11.
@@ -115,6 +119,25 @@ copia al directori pare.
   però no depèn de la GPU: el selector de models el posa llama.cpp.
 - El mode router de llama.cpp no s'ha d'exposar a xarxes no fiables. L'aplicació
   escolta a `127.0.0.1` per defecte.
+
+## Idiomes
+
+La interfície està disponible en **espanyol, anglès i català**. L'idioma es canvia
+a **Configuració → Idioma** i s'aplica en reiniciar l'aplicació.
+
+Les traduccions són fitxers JSON editables a `lang/`, al costat de l'executable:
+
+```
+lang/
+  es.json   <- espanyol (el text original és la clau)
+  en.json
+  ca.json
+```
+
+Per afegir un idioma, copia `en.json`, canvia'n el nom pel codi (`fr.json`),
+tradueix els valors i posa-hi un `"__name__"`: l'aplicació el detecta sola. Una
+clau sense traduir es queda en espanyol, així que una traducció a mitges no
+trenca mai res.
 
 ## Llicència
 

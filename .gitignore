@@ -20,3 +20,6 @@ _*.png
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# copias de seguridad
+*.bak

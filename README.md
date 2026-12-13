@@ -115,6 +115,25 @@ copia al directorio padre.
 - El modo router de llama.cpp no debe exponerse a redes no confiables. La app
   escucha en `127.0.0.1` por defecto.
 
+## Idiomas
+
+La interfaz está disponible en **español, inglés y catalán**. El idioma se cambia
+en **Ajustes → Idioma** y se aplica al reiniciar la aplicación.
+
+Las traducciones son ficheros JSON editables en `lang/`, junto al ejecutable:
+
+```
+lang/
+  es.json   <- español (el texto original es la clave)
+  en.json
+  ca.json
+```
+
+Para añadir un idioma, copia `en.json`, renómbralo con su código (`fr.json`),
+traduce los valores y ponle un `"__name__"`: la app lo detecta sola. Una clave
+sin traducir se queda en español, así que una traducción a medias nunca rompe
+nada.
+
 ## Licencia
 
 [GPL-3.0](LICENSE). Puedes usar, estudiar, modificar y redistribuir el programa;

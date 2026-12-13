@@ -26,6 +26,10 @@ py -3.12 -m PyInstaller --noconfirm --clean --onedir --windowed ^
     "%~dp0router_gui.py"
 if errorlevel 1 goto :err
 
+echo === Copiando traducciones al paquete ===
+xcopy /E /I /Y "%~dp0lang" "%~dp0dist\llama-router\lang" >nul
+if errorlevel 1 goto :err
+
 echo === Copiando a la carpeta de la aplicacion ===
 xcopy /E /I /Y "%~dp0dist\llama-router" "%~dp0..\llama-router" >nul
 if errorlevel 1 goto :err

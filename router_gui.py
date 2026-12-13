@@ -84,6 +84,76 @@ def find_llama_dir(preferred=""):
 
 CONFIG_PATH = os.path.join(app_dir(), "llama-router.json")
 
+# ------------------------------------------------------------------ idiomas
+# Las traducciones viven en lang/<codigo>.json, junto al ejecutable.
+# La clave es el texto en espanol: si un idioma no traduce una cadena, se queda
+# en espanol en vez de mostrar una clave rara.
+LANG_DIR = os.path.join(app_dir(), "lang")
+_TRANSLATIONS = {}
+LANGUAGE = "es"
+
+
+def available_languages():
+    """[(codigo, nombre)] leidos de lang/*.json."""
+    out = []
+    if os.path.isdir(LANG_DIR):
+        for fn in sorted(os.listdir(LANG_DIR)):
+            if not fn.lower().endswith(".json"):
+                continue
+            code = os.path.splitext(fn)[0]
+            name = code
+            try:
+                with open(os.path.join(LANG_DIR, fn), "r", encoding="utf-8-sig") as f:
+                    name = (json.load(f) or {}).get("__name__", code)
+            except (OSError, ValueError):
+                pass
+            out.append((code, name))
+    if not out:
+        out = [("es", "Español")]
+    return out
+
+
+def set_language(code):
+    global _TRANSLATIONS, LANGUAGE
+    LANGUAGE = (code or "es").strip() or "es"
+    data = {}
+    for c in ("es", LANGUAGE):
+        path = os.path.join(LANG_DIR, c + ".json")
+        if not os.path.exists(path):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8-sig") as f:
+                d = json.load(f)
+            if isinstance(d, dict):
+                data.update(d)
+        except (OSError, ValueError):
+            pass
+    _TRANSLATIONS = data
+
+
+def T(text, **kw):
+    """Traduce un texto (la clave es el propio texto en espanol)."""
+    s = _TRANSLATIONS.get(text)
+    if s is None:
+        s = text
+    if kw:
+        try:
+            s = s.format(**kw)
+        except (KeyError, IndexError, ValueError):
+            pass
+    return s
+
+
+def relaunch_app():
+    """Vuelve a lanzar la aplicacion (para aplicar un cambio de idioma)."""
+    try:
+        if getattr(sys, "frozen", False):
+            subprocess.Popen([sys.executable])
+        else:
+            subprocess.Popen([sys.executable, os.path.abspath(__file__)])
+    except OSError:
+        pass
+
 DEFAULT_CONFIG = {
     "llama_dir": "",
     "models_dir": "",
@@ -94,6 +164,7 @@ DEFAULT_CONFIG = {
     "memory_margin": 1024,
     "autorestart": False,
     "show_terminal": False,
+    "language": "",
     "auto_measure": True,
     "vision_off": [],
     "vram_cache": {},
@@ -407,6 +478,14 @@ class RouterApp(tk.Tk):
     def __init__(self):
         super().__init__()
         self.cfg = load_config()
+        lang = self.cfg.get("language") or ""
+        if not lang:
+            try:
+                import locale
+                lang = (locale.getdefaultlocale()[0] or "es")[:2]
+            except Exception:
+                lang = "es"
+        set_language(lang)
         self.llama_dir = find_llama_dir(self.cfg.get("llama_dir", ""))
         self.models_dir = self.cfg.get("models_dir") or os.path.join(self.llama_dir, "Models")
         self.cfg["llama_dir"] = self.llama_dir
@@ -426,6 +505,7 @@ class RouterApp(tk.Tk):
         self.banner_origin = ""
         self.q = queue.Queue()
         self._alive = True
+        self._after_id = None
         self._autorestart_armed = False
         self.job = None
         self.stopping = False
@@ -485,7 +565,7 @@ class RouterApp(tk.Tk):
         self.dot = tk.Canvas(head, width=18, height=18, bg=PANEL, highlightthickness=0)
         self.dot.pack(side="left", padx=(18, 4))
         self.dot_id = self.dot.create_oval(3, 3, 15, 15, fill=RED, outline="")
-        self.lbl_state = tk.Label(head, text="ROUTER PARADO", bg=PANEL, fg=RED, font=FONT_H)
+        self.lbl_state = tk.Label(head, text=T("ROUTER PARADO"), bg=PANEL, fg=RED, font=FONT_H)
         self.lbl_state.pack(side="left")
         self.lbl_meta = tk.Label(head, text="", bg=PANEL, fg=MUTED, font=FONT_SM)
         self.lbl_meta.pack(side="left", padx=(24, 0))
@@ -507,12 +587,12 @@ class RouterApp(tk.Tk):
         self.lbl_banner_s = tk.Label(box, text="", bg=AMBER_BG, fg="#c4a86c",
                                      font=FONT_SM, anchor="w")
         self.lbl_banner_s.pack(fill="x")
-        self.btn_banner = tk.Button(self.banner, text="Reiniciar ahora", bg=AMBER, fg="#221a06",
+        self.btn_banner = tk.Button(self.banner, text=T("Reiniciar ahora"), bg=AMBER, fg="#221a06",
                                     font=FONT_B, relief="flat", bd=0, padx=14, pady=6,
                                     activebackground="#e0a92e", cursor="hand2",
                                     command=self._banner_action)
         self.btn_banner.pack(side="right", padx=(8, 16))
-        tk.Button(self.banner, text="Descartar", bg=AMBER_BG, fg="#c4a86c", font=FONT_SM,
+        tk.Button(self.banner, text=T("Descartar"), bg=AMBER_BG, fg="#c4a86c", font=FONT_SM,
                   relief="flat", bd=0, padx=8, cursor="hand2",
                   activebackground=AMBER_BG, command=self._dismiss_banner).pack(side="right")
 
@@ -520,15 +600,16 @@ class RouterApp(tk.Tk):
         bar = tk.Frame(self, bg=PANEL2, height=60)
         bar.pack(fill="x")
         bar.pack_propagate(False)
-        self.b_start = self._mkbtn(bar, "Iniciar", GREEN_D, self.start, "left")
-        self.b_stop = self._mkbtn(bar, "Parar", "#3c3c46", self.stop, "left")
-        self.b_restart = self._mkbtn(bar, "Reiniciar", "#3c3c46", self.restart, "left")
+        self.b_start = self._mkbtn(bar, T("Iniciar"), GREEN_D, self.start, "left",
+                                   first=True)
+        self.b_stop = self._mkbtn(bar, T("Parar"), "#3c3c46", self.stop, "left")
+        self.b_restart = self._mkbtn(bar, T("Reiniciar"), "#3c3c46", self.restart, "left")
         tk.Frame(bar, bg=PANEL2, width=16).pack(side="left")
-        self._mkbtn(bar, "Chat web", "#34343e", self.open_chat, "left")
-        self._mkbtn(bar, "Carpeta", "#34343e", self.open_folder, "left")
-        self._mkbtn(bar, "Ajustes", "#34343e", self.open_settings, "right")
-        self._mkbtn(bar, "Visión", "#34343e", self.open_vision, "right")
-        self._mkbtn(bar, "Parámetros", "#34343e", self.open_params, "right")
+        self._mkbtn(bar, T("Chat web"), "#34343e", self.open_chat, "left")
+        self._mkbtn(bar, T("Carpeta"), "#34343e", self.open_folder, "left")
+        self._mkbtn(bar, T("Ajustes"), "#34343e", self.open_settings, "right")
+        self._mkbtn(bar, T("Visión"), "#34343e", self.open_vision, "right")
+        self._mkbtn(bar, T("Parámetros"), "#34343e", self.open_params, "right")
         self.lbl_path = tk.Label(bar, text="", bg=PANEL2, fg=DIM, font=FONT_SM)
         self.lbl_path.pack(side="right", padx=(0, 18))
 
@@ -539,9 +620,9 @@ class RouterApp(tk.Tk):
         tf = tk.Frame(body, bg=BG)
         cols = ("name", "quant", "size", "ctx", "vram", "vision", "state")
         self.tree = ttk.Treeview(tf, columns=cols, show="headings", selectmode="browse")
-        heads = {"name": ("MODELO", 380), "quant": ("QUANT", 90), "size": ("TAMAÑO", 90),
-                 "ctx": ("CONTEXTO", 100), "vram": ("VRAM MÍN → MÁX", 170),
-                 "vision": ("VISIÓN", 80), "state": ("ESTADO", 110)}
+        heads = {"name": (T("MODELO"), 380), "quant": (T("QUANT"), 90), "size": (T("TAMAÑO"), 90),
+                 "ctx": (T("CONTEXTO"), 100), "vram": (T("VRAM MÍN → MÁX"), 170),
+                 "vision": (T("VISIÓN"), 80), "state": (T("ESTADO"), 110)}
         for c in cols:
             label, w = heads[c]
             self.tree.heading(c, text=label)
@@ -559,7 +640,7 @@ class RouterApp(tk.Tk):
         bf = tk.PanedWindow(body, orient="horizontal", bg=BG, bd=0,
                             sashwidth=5, sashrelief="flat")
         det = tk.Frame(bf, bg=PANEL)
-        tk.Label(det, text="DETALLE DEL MODELO", bg=PANEL, fg=DIM,
+        tk.Label(det, text=T("DETALLE DEL MODELO"), bg=PANEL, fg=DIM,
                  font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=16, pady=(10, 4))
         self.detail = tk.Text(det, bg=PANEL, fg=TEXT, font=FONT_SM, relief="flat",
                               bd=0, padx=16, pady=0, wrap="none", height=10,
@@ -576,9 +657,9 @@ class RouterApp(tk.Tk):
         hd = tk.Frame(lg, bg="#1a1a20", height=30)
         hd.pack(fill="x")
         hd.pack_propagate(False)
-        tk.Label(hd, text="LOG EN VIVO", bg="#1a1a20", fg=MUTED,
+        tk.Label(hd, text=T("LOG EN VIVO"), bg="#1a1a20", fg=MUTED,
                  font=("Segoe UI", 8, "bold")).pack(side="left", padx=12)
-        self.lbl_logstate = tk.Label(hd, text="detenido", bg="#1a1a20", fg=DIM, font=FONT_SM)
+        self.lbl_logstate = tk.Label(hd, text=T("detenido"), bg="#1a1a20", fg=DIM, font=FONT_SM)
         self.lbl_logstate.pack(side="right", padx=12)
         self.logw = tk.Text(lg, bg=CONSOLE, fg="#b9c0b9", font=FONT_MONO, relief="flat",
                             bd=0, padx=10, pady=6, wrap="none", state="disabled")
@@ -590,7 +671,7 @@ class RouterApp(tk.Tk):
         foot = tk.Frame(self, bg="#1a1a1f", height=28)
         foot.pack(side="bottom", fill="x")
         foot.pack_propagate(False)
-        self.lbl_foot_l = tk.Label(foot, text="Listo", bg="#1a1a1f", fg=DIM, font=FONT_SM)
+        self.lbl_foot_l = tk.Label(foot, text=T("Listo"), bg="#1a1a1f", fg=DIM, font=FONT_SM)
         self.lbl_foot_l.pack(side="left", padx=14)
         self.lbl_foot_r = tk.Label(foot, text="", bg="#1a1a1f", fg=DIM, font=FONT_SM)
         self.lbl_foot_r.pack(side="right", padx=14)
@@ -600,13 +681,12 @@ class RouterApp(tk.Tk):
 
         self.lbl_path.configure(text=self.llama_dir)
 
-    def _mkbtn(self, parent, text, bg, cmd, side="left"):
+    def _mkbtn(self, parent, text, bg, cmd, side="left", first=False):
         b = tk.Button(parent, text=text, bg=bg, fg=TEXT, font=FONT_B, relief="flat",
                       bd=0, padx=18, pady=8, activebackground="#4a4a56",
                       activeforeground=TEXT, cursor="hand2", command=cmd,
                       disabledforeground="#5a5a66")
-        b.pack(side=side, padx=(18 if side == "left" and text == "Iniciar" else 6, 0),
-               pady=11)
+        b.pack(side=side, padx=(18 if first else 6, 0), pady=11)
         if side == "right":
             b.pack_configure(padx=(0, 18))
         return b
@@ -617,8 +697,10 @@ class RouterApp(tk.Tk):
         colors = {"PARADO": RED, "ARRANCANDO": AMBER, "ACTIVO": GREEN}
         c = colors.get(state, RED)
         self.dot.itemconfigure(self.dot_id, fill=c)
-        self.lbl_state.configure(text=f"ROUTER {state}" + (" (externo)" if self.external and state == "ACTIVO" else ""),
-                                 fg=c)
+        self.lbl_state.configure(
+            text=T("ROUTER {estado}", estado=T(state))
+            + (T(" (externo)") if self.external and state == "ACTIVO" else ""),
+            fg=c)
         self.lbl_meta.configure(text=extra or self._header_meta())
         running = state in ("ACTIVO", "ARRANCANDO")
         self.b_start.configure(state="disabled" if running else "normal",
@@ -630,15 +712,17 @@ class RouterApp(tk.Tk):
 
     def _header_meta(self):
         port = self.cfg.get("port", 8080)
-        bits = [f"Puerto {port}"]
+        bits = [T("Puerto {n}", n=port)]
         loaded = [m for m in self.router_models.values()
                   if m.get("status") == "loaded"]
         if loaded:
             eff = loaded[0].get("effective") or {}
             devs = eff.get("devices") or []
             if devs:
-                bits.append(f"VRAM libre {devs[0].get('free_mib', '-')} / {devs[0].get('total_mib', '-')} MiB")
-        bits.append(f"Modelos {len(self.scan_groups)}")
+                bits.append(T("VRAM libre {libre} / {total} MiB",
+                              libre=devs[0].get("free_mib", "-"),
+                              total=devs[0].get("total_mib", "-")))
+        bits.append(T("Modelos {n}", n=len(self.scan_groups)))
         return "   \u00b7   ".join(bits)
 
     # -------------------------------------------------------------- acciones
@@ -647,22 +731,23 @@ class RouterApp(tk.Tk):
             return
         exe = os.path.join(self.llama_dir, "llama-server.exe")
         if not os.path.isfile(exe):
-            messagebox.showerror("Falta llama-server.exe",
-                                 f"No encuentro:\n{exe}\n\nRevisa la carpeta de llama.cpp en Ajustes.")
+            messagebox.showerror(T("Falta llama-server.exe"),
+                                 T("No encuentro:\n{ruta}\n\nRevisa la carpeta de llama.cpp en Ajustes.",
+                                   ruta=exe))
             return
         if not os.path.isdir(self.models_dir):
-            messagebox.showerror("Falta la carpeta de modelos", self.models_dir)
+            messagebox.showerror(T("Falta la carpeta de modelos"), self.models_dir)
             return
         try:
             os.makedirs(os.path.dirname(self.log_path), exist_ok=True)
         except OSError as e:
-            messagebox.showerror("No puedo crear la carpeta de logs", str(e))
+            messagebox.showerror(T("No puedo crear la carpeta de logs"), str(e))
             return
         try:
             with open(self.log_path, "w", encoding="utf-8"):
                 pass
         except OSError as e:
-            messagebox.showerror("No puedo escribir el log", str(e))
+            messagebox.showerror(T("No puedo escribir el log"), str(e))
             return
         self.log_pos = 0
         self.log_fh = open(self.log_path, "r", encoding="utf-8", errors="replace")
@@ -688,7 +773,7 @@ class RouterApp(tk.Tk):
         preset = self.cfg.get("preset") or ""
         if preset:
             if not os.path.isfile(preset):
-                messagebox.showwarning("Preset no encontrado",
+                messagebox.showwarning(T("Preset no encontrado"),
                                        f"No existe:\n{preset}\n\nArranco sin preset.")
             else:
                 args += ["--models-preset", preset]
@@ -710,7 +795,7 @@ class RouterApp(tk.Tk):
             self.proc = subprocess.Popen(args, cwd=self.llama_dir,
                                          creationflags=flags, **kwargs)
         except OSError as e:
-            messagebox.showerror("No pude arrancar el router", str(e))
+            messagebox.showerror(T("No pude arrancar el router"), str(e))
             return
         # Encerrar el arbol de procesos para poder pararlo de golpe.
         self.job = JobGuard()
@@ -719,24 +804,25 @@ class RouterApp(tk.Tk):
         self.external = False
         self.router_models = {}
         self._set_state("ARRANCANDO",
-                        "Arrancando y midiendo la VRAM de los modelos nuevos..."
-                        if self._measure_pending else "Arrancando (rápido, sin remedir)...")
-        self._set_foot(f"Router lanzado (pid {self.proc.pid})."
-                       + (" Ventana de terminal abierta." if show_term
-                          else " Los logs salen en el panel de abajo."))
-        self.lbl_logstate.configure(text="en directo", fg="#7ee2a8")
+                        T("Arrancando y midiendo la VRAM de los modelos nuevos...")
+                        if self._measure_pending else T("Arrancando (rápido, sin remedir)..."))
+        self._set_foot(T("Router lanzado (pid {pid}).", pid=self.proc.pid)
+                       + (T(" Ventana de terminal abierta.") if show_term
+                          else T(" Los logs salen en el panel de abajo.")))
+        self.lbl_logstate.configure(text=T("en directo"), fg="#7ee2a8")
         self._refresh_table()
 
     def stop(self, ask=True):
         if self.state == "PARADO" and not self.external:
             return True
-        extra = ("Se cerrará la ventana de terminal y se descargarán los modelos de la VRAM."
+        extra = (T("Se cerrará la ventana de terminal y se descargarán los modelos de la VRAM.")
                  if self.cfg.get("show_terminal")
-                 else "Se descargarán los modelos de la VRAM.")
-        if ask and not messagebox.askyesno("Parar el router", extra + "\n\n¿Continuar?"):
+                 else T("Se descargarán los modelos de la VRAM."))
+        if ask and not messagebox.askyesno(T("Parar el router"),
+                                           extra + "\n\n" + T("¿Continuar?")):
             return False
         self.stopping = True
-        self._set_state("ARRANCANDO", "Deteniendo...")
+        self._set_state("ARRANCANDO", T("Deteniendo..."))
         proc = self.proc
         if proc is not None:
             if self.job and self.job.ok:
@@ -767,17 +853,17 @@ class RouterApp(tk.Tk):
         self.proc = None
         self.router_models = {}
         self._close_log()
-        self.lbl_logstate.configure(text="detenido", fg=DIM)
+        self.lbl_logstate.configure(text=T("detenido"), fg=DIM)
         if still:
             self.external = True
             self.stopping = False
-            self._set_state("ACTIVO", "Sigue respondiendo: no pude detenerlo (¿permisos?)")
-            self._set_foot("No pude detener el router. Prueba a cerrar su ventana de terminal.")
+            self._set_state("ACTIVO", T("Sigue respondiendo: no pude detenerlo (¿permisos?)"))
+            self._set_foot(T("No pude detener el router. Prueba a cerrar su ventana de terminal."))
             return False
         self.external = False
         self.stopping = False
         self._set_state("PARADO")
-        self._set_foot("Router detenido.")
+        self._set_foot(T("Router detenido."))
         self._refresh_table()
         self._update_detail()
         self._update_banner_ui()
@@ -923,7 +1009,7 @@ class RouterApp(tk.Tk):
                     self._append_log(item[1])
         except queue.Empty:
             pass
-        self.after(120, self._drain_queue)
+        self._after_id = self.after(120, self._drain_queue)
 
     def _on_poll(self, alive, models):
         if self.stopping:
@@ -942,12 +1028,12 @@ class RouterApp(tk.Tk):
                     all(m.get("min_mib") for m in models.values()):
                 n = self._save_vram_cache()
                 self._measure_pending = False
-                self._set_foot(f"Medición de VRAM guardada ({n} modelos). "
-                               f"Los próximos arranques serán instantáneos.")
+                self._set_foot(T("Medición de VRAM guardada ({n} modelos). "
+                                 "Los próximos arranques serán instantáneos.", n=n))
                 self._refresh_table()
         elif not alive and self.state == "ACTIVO":
             self._set_state("PARADO")
-            self._set_foot("El router dejó de responder.")
+            self._set_foot(T("El router dejó de responder."))
 
     def _on_exited(self, rc):
         if self.stopping:
@@ -960,17 +1046,17 @@ class RouterApp(tk.Tk):
                 self.job.close()
                 self.job = None
             self._set_state("PARADO")
-            self.lbl_logstate.configure(text="detenido", fg=DIM)
-            self._set_foot(f"El router terminó con código {rc}. Revisa el log.")
+            self.lbl_logstate.configure(text=T("detenido"), fg=DIM)
+            self._set_foot(T("El router terminó con código {rc}. Revisa el log.", rc=rc))
             self._refresh_table()
             self._update_detail()
 
     def _on_router_ready(self):
-        self.lbl_logstate.configure(text="en directo", fg="#7ee2a8")
+        self.lbl_logstate.configure(text=T("en directo"), fg="#7ee2a8")
         if self._measure_pending:
-            self._set_foot("Router activo. Midiendo la VRAM de los modelos nuevos en segundo plano...")
+            self._set_foot(T("Router activo. Midiendo la VRAM de los modelos nuevos en segundo plano..."))
         else:
-            self._set_foot("Router activo. Arranque rápido: sin remedir, uso los datos guardados.")
+            self._set_foot(T("Router activo. Arranque rápido: sin remedir, uso los datos guardados."))
         self._accept_snapshot_as_baseline()
 
     def _on_scan(self, groups, orphans):
@@ -984,12 +1070,12 @@ class RouterApp(tk.Tk):
             self._refresh_table()
             self._update_detail()
         self.lbl_meta.configure(text=self._header_meta())
-        txt = (f"{len(groups)} modelos \u00b7 "
-               f"{human_gb(sum(g['size'] for g in groups.values()))} en disco")
+        txt = T("{n} modelos · {tam} en disco", n=len(groups),
+                tam=human_gb(sum(g['size'] for g in groups.values())))
         pend = self._vision_candidates()
         if pend:
             names = {os.path.basename(v).lower() for v in pend.values()}
-            txt += f" \u00b7 {len(names)} mmproj sin asignar"
+            txt += T(" · {n} mmproj sin asignar", n=len(names))
         self.lbl_foot_r.configure(text=txt)
         self._recompute_pending()
 
@@ -1024,7 +1110,7 @@ class RouterApp(tk.Tk):
             if (added or removed) and self.cfg.get("autorestart") and \
                     self.state == "ACTIVO" and not self._autorestart_armed:
                 self._autorestart_armed = True
-                self._set_foot("Cambios detectados: reiniciando automaticamente...")
+                self._set_foot(T("Cambios detectados: reiniciando automaticamente..."))
                 self.after(1500, self.restart)
 
     def _update_banner_ui(self):
@@ -1043,20 +1129,24 @@ class RouterApp(tk.Tk):
             return
         parts = []
         if added:
-            parts.append(f"{len(added)} nuevo{'s' if len(added) > 1 else ''}")
+            parts.append(T("{n} nuevo", n=len(added)) if len(added) == 1
+                         else T("{n} nuevos", n=len(added)))
         if changed:
-            parts.append(f"{len(changed)} modificado{'s' if len(changed) > 1 else ''}")
+            parts.append(T("{n} modificado", n=len(changed)) if len(changed) == 1
+                         else T("{n} modificados", n=len(changed)))
         if removed:
-            parts.append(f"{len(removed)} desaparecido{'s' if len(removed) > 1 else ''}")
-        where = ("desde la última sesión" if self.state == "PARADO"
-                 else "detectados con el router activo")
-        self.lbl_banner_t.configure(text=f"{' y '.join(parts)} {where}")
+            parts.append(T("{n} desaparecido", n=len(removed)) if len(removed) == 1
+                         else T("{n} desaparecidos", n=len(removed)))
+        where = (T("desde la última sesión") if self.state == "PARADO"
+                 else T("detectados con el router activo"))
+        self.lbl_banner_t.configure(text=T("{lista} {donde}",
+                                           lista=T(" y ").join(parts), donde=where))
         names = []
         for k in (added + changed)[:3]:
             names.append(k)
-        extra = f"  (+{total - 3} más)" if total > 3 else ""
+        extra = T("  (+{n} más)", n=total - 3) if total > 3 else ""
         self.lbl_banner_s.configure(text=", ".join(names) + extra)
-        self.btn_banner.configure(text="Reiniciar ahora" if self.state != "PARADO" else "Iniciar ahora")
+        self.btn_banner.configure(text="Reiniciar ahora" if self.state != "PARADO" else T("Iniciar ahora"))
         self.banner.pack(fill="x", after=self.winfo_children()[0])
 
     def _banner_action(self):
@@ -1238,24 +1328,27 @@ class RouterApp(tk.Tk):
         cands = self._vision_candidates()
         if not cands:
             messagebox.showinfo(
-                "Visión",
-                "No encuentro ficheros mmproj sin asignar que pueda emparejar con tus modelos.\n\n"
-                "Se emparejan leyendo los metadatos del mmproj (general.name).")
+                T("Visión"),
+                T("No encuentro ficheros mmproj sin asignar que pueda emparejar con "
+                  "tus modelos.\n\nSe emparejan leyendo los metadatos del mmproj "
+                  "(general.name)."))
             return
         cur = self.cfg.get("preset") or ""
         mine = self._preset_path()
         if cur and os.path.abspath(cur) != os.path.abspath(mine):
             messagebox.showwarning(
-                "Ya tienes un preset",
-                f"La visión se declara en tu preset:\n{cur}\n\n"
-                "Añade ahí las lineas 'mmproj = ...' por modelo, o quita el preset en "
-                "Ajustes para que la app lo gestione.")
+                T("Ya tienes un preset"),
+                T("La visión se declara en tu preset:\n{preset}\n\nAñade ahí las "
+                  "lineas 'mmproj = ...' por modelo, o quita el preset en Ajustes "
+                  "para que la app lo gestione.", preset=cur))
             return
         lista = "\n".join(f"  · {mid}  →  {os.path.basename(cands[mid])}"
                           for mid in sorted(cands))
-        if not messagebox.askyesno("Activar visión", f"Voy a emparejar:\n\n{lista}\n\n"
-                                   "Se guarda en models.ini y el resto de modelos "
-                                   "siguen saliendo de la carpeta.\n\n¿Continuar?"):
+        if not messagebox.askyesno(
+                T("Activar visión"),
+                T("Voy a emparejar:\n\n{lista}\n\nSe guarda en models.ini y el resto "
+                  "de modelos siguen saliendo de la carpeta.\n\n¿Continuar?",
+                  lista=lista)):
             return
         sections = parse_preset(mine)
         for mid, mm in cands.items():
@@ -1272,14 +1365,14 @@ class RouterApp(tk.Tk):
         save_config(self.cfg)
         self._refresh_table()
         self._update_detail()
-        if messagebox.askyesno("Visión configurada",
-                               f"Guardado en:\n{mine}\n\n"
-                               "Hay que reiniciar el router para que la visión se active.\n\n"
-                               "¿Reiniciar ahora?"):
+        if messagebox.askyesno(
+                T("Visión configurada"),
+                T("Guardado en:\n{ruta}\n\nHay que reiniciar el router para que la "
+                  "visión se active.\n\n¿Reiniciar ahora?", ruta=mine)):
             if self.state == "ACTIVO":
                 self.restart()
             else:
-                self._set_foot("Visión guardada. Inicia el router para aplicarla.")
+                self._set_foot(T("Visión guardada. Inicia el router para aplicarla."))
 
     # ---------------------------------------------------------- cache de VRAM
     def _cache_entry(self, mid, group):
@@ -1342,9 +1435,9 @@ class RouterApp(tk.Tk):
             elif cache.get("min_mib"):
                 vram = f"{cache['min_mib']:,} → {cache['max_mib']:,}".replace(",", ".")
             elif rm:
-                vram = "— (midiendo)"
+                vram = T("— (midiendo)")
             else:
-                vram = "sin medir"
+                vram = T("sin medir")
 
             if rm:
                 vision = "Sí" if rm.get("vision") else "—"
@@ -1354,11 +1447,11 @@ class RouterApp(tk.Tk):
                 vision = "Sí" if self._vision_offline(mid, g) else "—"
 
             if rm:
-                st = {"loaded": "cargado", "loading": "cargando",
-                      "unloaded": "disponible"}.get(rm.get("status"), rm.get("status"))
+                st = {"loaded": T("cargado"), "loading": T("cargando"),
+                      "unloaded": T("disponible")}.get(rm.get("status"), rm.get("status"))
                 tag = "loaded" if rm.get("status") == "loaded" else ""
             else:
-                st = "detenido"
+                st = T("detenido")
                 tag = ""
             if mid in self.pending_added:
                 tag = "new"
@@ -1400,7 +1493,7 @@ class RouterApp(tk.Tk):
         d.configure(state="normal")
         d.delete("1.0", "end")
         if not sel:
-            d.insert("end", "Selecciona un modelo de la lista.", "k")
+            d.insert("end", T("Selecciona un modelo de la lista."), "k")
             d.configure(state="disabled")
             return
         mid = self.tree.item(sel[0], "values")[0]
@@ -1411,30 +1504,30 @@ class RouterApp(tk.Tk):
             d.insert("end", f"{k:<26}", "k")
             d.insert("end", f"{v}\n", tag)
 
-        line("Id (router)", mid)
+        line(T("Id (router)"), mid)
         if g:
-            line("Archivo", os.path.basename(g["path"]) if g.get("path") else "—")
-            line("Tamaño en disco", human_gb(g["size"]))
-        line("Quant", quant_from_name(mid))
+            line(T("Archivo"), os.path.basename(g["path"]) if g.get("path") else "—")
+            line(T("Tamaño en disco"), human_gb(g["size"]))
+        line(T("Quant"), quant_from_name(mid))
         if rm:
             if rm.get("n_params"):
                 line("Parámetros", f"{rm['n_params'] / 1e9:.2f} B".replace(".", ","))
             if rm.get("ftype"):
-                line("Tipo (ftype)", rm["ftype"])
+                line(T("Tipo (ftype)"), rm["ftype"])
             if rm.get("ctx_train"):
-                line("Contexto entrenamiento", f"{rm['ctx_train']:,}".replace(",", ".") + " tokens")
+                line(T("Contexto entrenamiento"), f"{rm['ctx_train']:,}".replace(",", ".") + " tokens")
             if rm.get("min_mib"):
-                line("VRAM mín (4k ctx)", f"{rm['min_mib']:,} MiB".replace(",", "."))
-                line("VRAM máx", f"{rm['max_mib']:,} MiB".replace(",", "."))
+                line(T("VRAM mín (4k ctx)"), f"{rm['min_mib']:,} MiB".replace(",", "."))
+                line(T("VRAM máx"), f"{rm['max_mib']:,} MiB".replace(",", "."))
             if rm.get("eff_ctx"):
-                line("Contexto efectivo", f"{rm['eff_ctx']:,}".replace(",", ".") + " tokens",
+                line(T("Contexto efectivo"), f"{rm['eff_ctx']:,}".replace(",", ".") + " tokens",
                      "ok")
             line("Visión", "Sí" if rm.get("vision") else "No",
                  "ok" if rm.get("vision") else "warn")
-            line("Estado", {"loaded": "cargado", "loading": "cargando",
-                            "unloaded": "disponible"}.get(rm.get("status"), rm.get("status")),
+            line(T("Estado"), {"loaded": T("cargado"), "loading": T("cargando"),
+                            "unloaded": T("disponible")}.get(rm.get("status"), rm.get("status")),
                  "ok" if rm.get("status") == "loaded" else "v")
-            line("Fuente", rm.get("source", "—"))
+            line(T("Fuente"), rm.get("source", "—"))
         else:
             meta = gguf_meta(g["path"]) if g and g.get("path") else {}
             cache = self._cache_entry(mid, g) if g else None
@@ -1442,28 +1535,28 @@ class RouterApp(tk.Tk):
                 if cache.get("n_params"):
                     line("Parámetros", f"{cache['n_params'] / 1e9:.2f} B".replace(".", ","))
                 if cache.get("ftype"):
-                    line("Tipo (ftype)", cache["ftype"])
-                line("VRAM mín (4k ctx)", f"{cache['min_mib']:,} MiB".replace(",", "."))
-                line("VRAM máx", f"{cache['max_mib']:,} MiB".replace(",", "."))
-                line("Medición", "guardada de un arranque anterior", "ok")
+                    line(T("Tipo (ftype)"), cache["ftype"])
+                line(T("VRAM mín (4k ctx)"), f"{cache['min_mib']:,} MiB".replace(",", "."))
+                line(T("VRAM máx"), f"{cache['max_mib']:,} MiB".replace(",", "."))
+                line(T("Medición"), T("guardada de un arranque anterior"), "ok")
             if meta.get("ctx"):
-                line("Contexto entrenamiento",
+                line(T("Contexto entrenamiento"),
                      f"{meta['ctx']:,}".replace(",", ".") + " tokens")
             if meta.get("arch"):
-                line("Arquitectura", meta["arch"])
+                line(T("Arquitectura"), meta["arch"])
             vis = self._vision_offline(mid, g) if g else False
             line("Visión", "Sí" if vis else "No", "ok" if vis else "warn")
-            line("Estado", "router detenido", "v")
+            line(T("Estado"), T("router detenido"), "v")
             if not cache:
-                d.insert("end", "\nArranca el router para medir la VRAM.\n", "k")
+                d.insert("end", T("\nArranca el router para medir la VRAM.\n"), "k")
         if g and g.get("mmproj"):
             line("mmproj", os.path.basename(g["mmproj"]), "ok")
         tiene_vision = rm.get("vision") if rm else (self._vision_offline(mid, g) if g else False)
         if not tiene_vision:
             cand = self._vision_candidates().get(mid)
             if cand:
-                line("mmproj disponible", os.path.basename(cand), "warn")
-                line("", "Pulsa el botón Visión para activarla", "k")
+                line(T("mmproj disponible"), os.path.basename(cand), "warn")
+                line("", T("Pulsa el botón Visión para activarla"), "k")
         preset = parse_preset(self.cfg.get("preset") or "")
         extra = {k: v for k, v in (preset.get(mid) or {}).items()
                  if k not in ("model", "mmproj")}
@@ -1502,7 +1595,7 @@ class RouterApp(tk.Tk):
         try:
             os.startfile(self.models_dir)
         except OSError:
-            messagebox.showerror("No puedo abrir la carpeta", self.models_dir)
+            messagebox.showerror(T("No puedo abrir la carpeta"), self.models_dir)
 
     def open_settings(self):
         SettingsDialog(self)
@@ -1519,12 +1612,19 @@ class RouterApp(tk.Tk):
 
     def _on_close(self):
         if self.state in ("ACTIVO", "ARRANCANDO"):
-            if not messagebox.askyesno("Salir", "El router está en marcha.\n\n¿Pararlo y salir?"):
+            if not messagebox.askyesno(T("Salir"),
+                                   T("El router está en marcha.\n\n¿Pararlo y salir?")):
                 return
             self.stop(ask=False)
         self.cfg["geometry"] = self.geometry()
         save_config(self.cfg)
         self._alive = False
+        if self._after_id:
+            try:
+                self.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+            self._after_id = None
         self._close_log()
         try:
             self.destroy()
@@ -1574,7 +1674,7 @@ class ParamsDialog(tk.Toplevel):
     def __init__(self, app, preselect=None):
         super().__init__(app)
         self.app = app
-        self.title("Parámetros de carga por modelo")
+        self.title(T("Parámetros de carga por modelo"))
         self.configure(bg=BG)
         self.geometry("1120x820")
         self.minsize(980, 660)
@@ -1593,7 +1693,7 @@ class ParamsDialog(tk.Toplevel):
         left = tk.Frame(self, bg=PANEL2, width=330)
         left.pack(side="left", fill="y")
         left.pack_propagate(False)
-        tk.Label(left, text="MODELO", bg=PANEL2, fg=DIM,
+        tk.Label(left, text=T("MODELO"), bg=PANEL2, fg=DIM,
                  font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=14, pady=(14, 6))
         self.listbox = tk.Listbox(left, bg=PANEL, fg=TEXT, selectbackground=SEL,
                                   selectforeground=TEXT, font=FONT_SM, relief="flat",
@@ -1604,7 +1704,7 @@ class ParamsDialog(tk.Toplevel):
         for mid in self.ids:
             self.listbox.insert("end", mid)
         self.listbox.bind("<<ListboxSelect>>", lambda e: self._on_select())
-        tk.Label(left, text="Los cambios se aplican al reiniciar el router.",
+        tk.Label(left, text=T("Los cambios se aplican al reiniciar el router."),
                  bg=PANEL2, fg=DIM, font=("Segoe UI", 8), wraplength=300,
                  justify="left").pack(anchor="w", padx=14, pady=(0, 12))
 
@@ -1625,14 +1725,14 @@ class ParamsDialog(tk.Toplevel):
         r = len(PARAM_SPEC)
         self.var_vis = tk.BooleanVar()
         self.chk_vis = tk.Checkbutton(
-            form, text="Cargar visión", variable=self.var_vis, bg=BG, fg=TEXT,
+            form, text=T("Cargar visión"), variable=self.var_vis, bg=BG, fg=TEXT,
             selectcolor=PANEL, activebackground=BG, activeforeground=TEXT,
             font=FONT_SM, anchor="w", highlightthickness=0, bd=0,
             command=self._toggle_vis)
         self.chk_vis.grid(row=r, column=0, sticky="w", pady=3)
         self.vars["mmproj"] = tk.StringVar()
         self.cbo_mmproj = ttk.Combobox(form, textvariable=self.vars["mmproj"],
-                                       values=["(ninguno)"] + self.mmprojs,
+                                       values=[T("(ninguno)")] + self.mmprojs,
                                        width=30, font=FONT_SM, state="readonly")
         self.cbo_mmproj.grid(row=r, column=1, sticky="w", pady=3)
         self.hint_vis = tk.Label(form, text="", bg=BG, fg=DIM, font=("Segoe UI", 8))
@@ -1642,7 +1742,7 @@ class ParamsDialog(tk.Toplevel):
                                 font=("Segoe UI", 8), anchor="w", justify="left")
         self.lbl_eff.pack(fill="x", padx=20, pady=(8, 0))
 
-        tk.Label(right, text="OTRAS OPCIONES (avanzado)  ·  clave = valor, una por línea",
+        tk.Label(right, text=T("OTRAS OPCIONES (avanzado)  ·  clave = valor, una por línea"),
                  bg=BG, fg=DIM, font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=20,
                                                                    pady=(14, 4))
         self.adv = tk.Text(right, height=4, bg=PANEL, fg=TEXT, font=FONT_MONO,
@@ -1650,20 +1750,20 @@ class ParamsDialog(tk.Toplevel):
                            wrap="none")
         self.adv.pack(fill="both", expand=True, padx=20)
         tk.Label(right,
-                 text="Cualquier opción de llama-server vale aquí, sin las rayas. "
-                      "Ej.:  n-cpu-moe = 24   ·   cache-type-v = q8_0   ·   temp = 0.7",
+                 text=T("Cualquier opción de llama-server vale aquí, sin las rayas. "
+                        "Ej.:  n-cpu-moe = 24   ·   cache-type-v = q8_0   ·   temp = 0.7"),
                  bg=BG, fg=DIM, font=("Segoe UI", 8), anchor="w").pack(fill="x", padx=20,
                                                                        pady=(4, 0))
 
         bar = tk.Frame(right, bg=BG)
         bar.pack(fill="x", padx=20, pady=14)
-        tk.Button(bar, text="Guardar", bg=GREEN_D, fg=TEXT, font=FONT_B, relief="flat",
+        tk.Button(bar, text=T("Guardar"), bg=GREEN_D, fg=TEXT, font=FONT_B, relief="flat",
                   bd=0, padx=20, pady=8, cursor="hand2",
                   command=self._save).pack(side="right")
-        tk.Button(bar, text="Cancelar", bg="#3c3c46", fg=TEXT, font=FONT_SM,
+        tk.Button(bar, text=T("Cancelar"), bg="#3c3c46", fg=TEXT, font=FONT_SM,
                   relief="flat", bd=0, padx=16, pady=8, cursor="hand2",
                   command=self.destroy).pack(side="right", padx=(0, 8))
-        tk.Button(bar, text="Quitar todo", bg="#3c3c46", fg=TEXT, font=FONT_SM,
+        tk.Button(bar, text=T("Quitar todo"), bg="#3c3c46", fg=TEXT, font=FONT_SM,
                   relief="flat", bd=0, padx=16, pady=8, cursor="hand2",
                   command=self._clear_current).pack(side="left")
 
@@ -1685,7 +1785,7 @@ class ParamsDialog(tk.Toplevel):
 
     def _add_field(self, parent, row, spec):
         key, label, kind, values, hint = spec
-        tk.Label(parent, text=label, bg=BG, fg=MUTED, font=FONT_SM).grid(
+        tk.Label(parent, text=T(label), bg=BG, fg=MUTED, font=FONT_SM).grid(
             row=row, column=0, sticky="w", pady=2, padx=(0, 10))
         var = tk.StringVar()
         if kind == "combo":
@@ -1695,7 +1795,7 @@ class ParamsDialog(tk.Toplevel):
             w = tk.Entry(parent, textvariable=var, width=20, bg=PANEL, fg=TEXT,
                          insertbackground=TEXT, relief="flat", font=FONT_SM)
         w.grid(row=row, column=1, sticky="w", pady=2)
-        hl = tk.Label(parent, text=hint, bg=BG, fg=DIM, font=("Segoe UI", 8))
+        hl = tk.Label(parent, text=T(hint or ""), bg=BG, fg=DIM, font=("Segoe UI", 8))
         hl.grid(row=row, column=2, sticky="w", padx=(12, 0))
         self.hints[key] = hl
         self.vars[key] = var
@@ -1718,26 +1818,27 @@ class ParamsDialog(tk.Toplevel):
         if not ctx:
             meta = gguf_meta(g.get("path")) if g.get("path") else {}
             ctx = meta.get("ctx")
-        ctx_txt = f"{ctx:,}".replace(",", ".") if ctx else "el del modelo"
+        ctx_txt = (f"{ctx:,}".replace(",", ".") if ctx
+                   else T("el del modelo"))
         vision = "vacío = sin visión"
         return {
-            "ctx-size": f"vacío = {ctx_txt} (el del modelo; --fit lo ajusta)",
-            "n-gpu-layers": "vacío = auto (las que quepan)",
-            "flash-attn": "vacío = auto",
-            "cache-type-k": "vacío = f16",
-            "cache-type-v": "vacío = f16",
-            "n-cpu-moe": "solo MoE; vacío = 0",
-            "n-cpu-ffn": "solo densos; vacío = 0",
-            "parallel": "vacío = auto",
-            "batch-size": "vacío = 2048",
-            "ubatch-size": "vacío = 512",
-            "n-predict": "vacío = sin límite (-1)",
-            "temp": "vacío = 0.80",
-            "top-p": "vacío = 0.95",
-            "top-k": "vacío = 40",
-            "min-p": "vacío = 0.05",
-            "repeat-penalty": "vacío = 1.00",
-            "alias": "vacío = el nombre del fichero",
+            "ctx-size": T("vacío = {ctx} (el del modelo; --fit lo ajusta)", ctx=ctx_txt),
+            "n-gpu-layers": T("vacío = auto (las que quepan)"),
+            "flash-attn": T("vacío = auto"),
+            "cache-type-k": T("vacío = f16"),
+            "cache-type-v": T("vacío = f16"),
+            "n-cpu-moe": T("solo MoE; vacío = 0"),
+            "n-cpu-ffn": T("solo densos; vacío = 0"),
+            "parallel": T("vacío = auto"),
+            "batch-size": T("vacío = 2048"),
+            "ubatch-size": T("vacío = 512"),
+            "n-predict": T("vacío = sin límite (-1)"),
+            "temp": T("vacío = 0.80"),
+            "top-p": T("vacío = 0.95"),
+            "top-k": T("vacío = 40"),
+            "min-p": T("vacío = 0.05"),
+            "repeat-penalty": T("vacío = 1.00"),
+            "alias": T("vacío = el nombre del fichero"),
         }, vision
 
     def _toggle_vis(self):
@@ -1746,7 +1847,7 @@ class ParamsDialog(tk.Toplevel):
             return
         on = bool(self.var_vis.get())
         self.cbo_mmproj.configure(state="readonly" if on else "disabled")
-        if on and self.vars["mmproj"].get().strip() in ("", "(ninguno)"):
+        if on and self.vars["mmproj"].get().strip() in ("", T("(ninguno)")):
             det = self.app._model_mmproj(self.current)
             if det:
                 self.vars["mmproj"].set(det)
@@ -1763,17 +1864,17 @@ class ParamsDialog(tk.Toplevel):
         if assigned:
             self.vars["mmproj"].set(os.path.basename(assigned.replace("/", os.sep)))
         else:
-            self.vars["mmproj"].set(det or "(ninguno)")
+            self.vars["mmproj"].set(det or T("(ninguno)"))
         have = bool(self.mmprojs)
         self.chk_vis.configure(state="normal" if have else "disabled")
         self.cbo_mmproj.configure(state="readonly" if (have and assigned)
                                   else "disabled")
         if not have:
-            self.hint_vis.configure(text="no hay ningún mmproj en la carpeta")
+            self.hint_vis.configure(text=T("no hay ningún mmproj en la carpeta"))
         elif det:
-            self.hint_vis.configure(text=f"detectado: {det}")
+            self.hint_vis.configure(text=T("detectado: {nombre}", nombre=det))
         else:
-            self.hint_vis.configure(text="no hay mmproj para este modelo")
+            self.hint_vis.configure(text=T("no hay mmproj para este modelo"))
         known = {k for k, *_ in PARAM_SPEC} | {"model", "mmproj"}
         extra = [f"{k} = {v}" for k, v in sorted(sec.items()) if k not in known]
         self.adv.delete("1.0", "end")
@@ -1783,17 +1884,17 @@ class ParamsDialog(tk.Toplevel):
         n = len([k for k in sec if k != "model"])
         if n:
             self.lbl_state.configure(
-                text=f"{n} parámetro(s) fijados en models.ini para este modelo.",
+                text=T("{n} parámetro(s) fijados en models.ini para este modelo.", n=n),
                 fg="#7ee2a8")
         else:
             self.lbl_state.configure(
-                text="Sin parámetros fijados: este modelo usa los valores por defecto.",
+                text=T("Sin parámetros fijados: este modelo usa los valores por defecto."),
                 fg=MUTED)
 
         # pistas con el valor por defecto de ESTE modelo
         defs, _vis = self._defaults_for(mid)
         for key, _lab, _kind, _vals, hint in PARAM_SPEC:
-            self.hints[key].configure(text=defs.get(key) or hint or "")
+            self.hints[key].configure(text=defs.get(key) or T(hint or ""))
 
         # parametros efectivos si el router esta arriba
         rm = self.app.router_models.get(mid) or {}
@@ -1809,15 +1910,16 @@ class ParamsDialog(tk.Toplevel):
             clean.append(a)
             i += 1
         if clean:
-            self.lbl_eff.configure(text="Argumentos reales del router:\n"
-                                        + " ".join(clean)[:170], fg=MUTED)
+            self.lbl_eff.configure(
+                text=T("Argumentos reales del router:\n{args}",
+                       args=" ".join(clean)[:170]), fg=MUTED)
         elif self.app.state == "ACTIVO":
             self.lbl_eff.configure(
-                text="Modelo no cargado ahora mismo: sus argumentos efectivos "
-                     "aparecerán cuando se pida.", fg=DIM)
+                text=T("Modelo no cargado ahora mismo: sus argumentos efectivos "
+                       "aparecerán cuando se pida."), fg=DIM)
         else:
             self.lbl_eff.configure(
-                text="Router parado: los argumentos efectivos se verán al arrancar.",
+                text=T("Router parado: los argumentos efectivos se verán al arrancar."),
                 fg=DIM)
 
     def _store(self, mid):
@@ -1828,7 +1930,7 @@ class ParamsDialog(tk.Toplevel):
                 sec[key] = v
         if self.var_vis.get():
             mm = self.vars["mmproj"].get().strip()
-            if mm and mm != "(ninguno)":
+            if mm and mm != T("(ninguno)"):
                 sec["mmproj"] = mm
         for line in self.adv.get("1.0", "end").splitlines():
             line = line.strip()
@@ -1852,9 +1954,10 @@ class ParamsDialog(tk.Toplevel):
                     float(v)
                 except (TypeError, ValueError):
                     messagebox.showerror(
-                        "Valor no válido",
-                        f"{mid}\n\n«{labels.get(key, key)}» debe ser un número, "
-                        f"o quedarse vacío para usar el valor por defecto.",
+                        T("Valor no válido"),
+                        T("{modelo}\n\n«{campo}» debe ser un número, o quedarse vacío "
+                          "para usar el valor por defecto.",
+                          modelo=mid, campo=T(labels.get(key, key))),
                         parent=self)
                     return False
             ngl = sec.get("n-gpu-layers")
@@ -1863,8 +1966,9 @@ class ParamsDialog(tk.Toplevel):
                     int(ngl)
                 except (TypeError, ValueError):
                     messagebox.showerror(
-                        "Valor no válido",
-                        f"{mid}\n\n«Capas en GPU» admite auto, all o un número.",
+                        T("Valor no válido"),
+                        T("{modelo}\n\n«Capas en GPU» admite auto, all o un número.",
+                          modelo=mid),
                         parent=self)
                     return False
         return True
@@ -1898,14 +2002,14 @@ class ParamsDialog(tk.Toplevel):
         self.app._update_detail()
         self.destroy()
         if messagebox.askyesno(
-                "Parámetros guardados",
-                f"Guardado en:\n{path}\n\n"
-                "Se aplican al reiniciar el router.\n\n¿Reiniciar ahora?",
+                T("Parámetros guardados"),
+                T("Guardado en:\n{ruta}\n\nSe aplican al reiniciar el router."
+                  "\n\n¿Reiniciar ahora?", ruta=path),
                 parent=self.app):
             if self.app.state == "ACTIVO":
                 self.app.restart()
             else:
-                self.app._set_foot("Parámetros guardados. Inicia el router para aplicarlos.")
+                self.app._set_foot(T("Parámetros guardados. Inicia el router para aplicarlos."))
 
 
 # ------------------------------------------------------------------ ajustes
@@ -1930,48 +2034,61 @@ class SettingsDialog(tk.Toplevel):
             e.grid(row=r, column=1, sticky="we", padx=(0, 18), pady=7, ipady=4)
             return v, e
 
-        self.v_dir = row("Carpeta llama.cpp", cfg.get("llama_dir", ""), 0)
-        self.v_models = row("Carpeta de modelos", cfg.get("models_dir", ""), 1)
-        self.v_preset = row("Preset (opcional)", cfg.get("preset", ""), 2)
-        self.v_port = row("Puerto", cfg.get("port", 8080), 3, 12)
-        self.v_max = row("Modelos simultáneos", cfg.get("models_max", 1), 4, 12)
-        self.v_margin = row("Margen VRAM al medir (MiB)", cfg.get("memory_margin", 1024), 5, 12)
+        self.v_dir = row(T("Carpeta llama.cpp"), cfg.get("llama_dir", ""), 0)
+        self.v_models = row(T("Carpeta de modelos"), cfg.get("models_dir", ""), 1)
+        self.v_preset = row(T("Preset (opcional)"), cfg.get("preset", ""), 2)
+        self.v_port = row(T("Puerto"), cfg.get("port", 8080), 3, 12)
+        self.v_max = row(T("Modelos simultáneos"), cfg.get("models_max", 1), 4, 12)
+        self.v_margin = row(T("Margen VRAM al medir (MiB)"), cfg.get("memory_margin", 1024), 5, 12)
 
         self.v_measure = tk.BooleanVar(value=bool(cfg.get("auto_measure", True)))
-        tk.Checkbutton(self, text="Medir la VRAM solo cuando haya modelos nuevos (recomendado)",
+        tk.Checkbutton(self, text=T("Medir la VRAM solo cuando haya modelos nuevos (recomendado)"),
                        variable=self.v_measure, bg=BG, fg=TEXT, selectcolor=PANEL,
                        activebackground=BG, activeforeground=TEXT,
                        font=FONT_SM).grid(row=8, column=0, columnspan=2, sticky="w",
                                           padx=18, pady=(10, 2))
 
         self.v_auto = tk.BooleanVar(value=bool(cfg.get("autorestart")))
-        tk.Checkbutton(self, text="Reiniciar automáticamente al detectar modelos nuevos",
+        tk.Checkbutton(self, text=T("Reiniciar automáticamente al detectar modelos nuevos"),
                        variable=self.v_auto, bg=BG, fg=TEXT, selectcolor=PANEL,
                        activebackground=BG, activeforeground=TEXT,
                        font=FONT_SM).grid(row=6, column=0, columnspan=2, sticky="w",
                                           padx=18, pady=(10, 4))
         self.v_term = tk.BooleanVar(value=bool(cfg.get("show_terminal", False)))
-        tk.Checkbutton(self, text="Abrir también una ventana de terminal externa con los logs",
+        tk.Checkbutton(self, text=T("Abrir también una ventana de terminal externa con los logs"),
                        variable=self.v_term, bg=BG, fg=TEXT, selectcolor=PANEL,
                        activebackground=BG, activeforeground=TEXT,
                        font=FONT_SM).grid(row=7, column=0, columnspan=2, sticky="w",
                                           padx=18, pady=(2, 4))
-        tk.Button(self, text="Examinar preset...", bg="#34343e", fg=TEXT, font=FONT_SM,
+        tk.Button(self, text=T("Examinar preset..."), bg="#34343e", fg=TEXT, font=FONT_SM,
                   relief="flat", bd=0, padx=10, pady=4, cursor="hand2",
                   command=self._pick_preset).grid(row=2, column=2, padx=(0, 18))
 
+        # idioma
+        self.langs = available_languages()
+        tk.Label(self, text=T("Idioma"), bg=BG, fg=MUTED,
+                 font=FONT_SM).grid(row=9, column=0, sticky="w", padx=18, pady=7)
+        self.var_lang = tk.StringVar()
+        cur_lang = cfg.get("language") or LANGUAGE
+        self.var_lang.set(next((n for cd, n in self.langs if cd == cur_lang),
+                               self.langs[0][1]))
+        ttk.Combobox(self, textvariable=self.var_lang,
+                     values=[n for _c, n in self.langs], width=32,
+                     state="readonly", font=FONT_SM).grid(row=9, column=1,
+                                                          sticky="w", pady=7)
+
         bar = tk.Frame(self, bg=BG)
-        bar.grid(row=9, column=0, columnspan=3, sticky="e", padx=18, pady=(16, 18))
-        tk.Button(bar, text="Cancelar", bg="#3c3c46", fg=TEXT, font=FONT_SM, relief="flat",
+        bar.grid(row=10, column=0, columnspan=3, sticky="e", padx=18, pady=(16, 18))
+        tk.Button(bar, text=T("Cancelar"), bg="#3c3c46", fg=TEXT, font=FONT_SM, relief="flat",
                   bd=0, padx=16, pady=7, cursor="hand2",
                   command=self.destroy).pack(side="right", padx=(8, 0))
-        tk.Button(bar, text="Guardar", bg=GREEN_D, fg=TEXT, font=FONT_B, relief="flat",
+        tk.Button(bar, text=T("Guardar"), bg=GREEN_D, fg=TEXT, font=FONT_B, relief="flat",
                   bd=0, padx=18, pady=7, cursor="hand2",
                   command=self._save).pack(side="right")
 
     def _pick_preset(self):
         p = filedialog.askopenfilename(title="models.ini",
-                                       filetypes=[("INI", "*.ini"), ("Todos", "*.*")],
+                                       filetypes=[("INI", "*.ini"), (T("Todos"), "*.*")],
                                        initialdir=self.app.llama_dir)
         if p:
             self.v_preset.set(p)
@@ -1984,9 +2101,13 @@ class SettingsDialog(tk.Toplevel):
             mx = int(self.v_max.get())
             margin = int(self.v_margin.get())
         except ValueError:
-            messagebox.showerror("Valores inválidos", "Puerto, modelos y margen deben ser números.")
+            messagebox.showerror(T("Valores inválidos"), T("Puerto, modelos y margen deben ser números."))
             return
         c = self.app.cfg
+        prev_lang = c.get("language") or LANGUAGE
+        code = next((cd for cd, n in self.langs if n == self.var_lang.get()), None)
+        if code:
+            c["language"] = code
         c["llama_dir"] = self.v_dir.get().strip()
         c["models_dir"] = self.v_models.get().strip()
         c["preset"] = self.v_preset.get().strip()
@@ -1998,6 +2119,13 @@ class SettingsDialog(tk.Toplevel):
         c["auto_measure"] = bool(self.v_measure.get())
         self.app.apply_settings()
         self.destroy()
+        if code and code != prev_lang:
+            if messagebox.askyesno(
+                    T("Idioma"),
+                    T("El idioma se aplica al reiniciar la aplicación.\n\n"
+                      "¿Reiniciar ahora?"), parent=self.app):
+                relaunch_app()
+                self.app.destroy()
 
 
 def main():

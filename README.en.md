@@ -113,6 +113,26 @@ and copies it to the parent directory.
 - llama.cpp's router mode should not be exposed to untrusted networks. The app
   listens on `127.0.0.1` by default.
 
+## Languages
+
+The interface is available in **Spanish, English and Catalan**. Pick one in
+**Settings → Language**; it applies when the application restarts.
+
+Translations are plain, editable JSON files under `lang/`, next to the
+executable:
+
+```
+lang/
+  es.json   <- Spanish (the original text is the key)
+  en.json
+  ca.json
+```
+
+To add a language, copy `en.json`, rename it with the language code
+(`fr.json`), translate the values and give it a `"__name__"`: the app picks it
+up automatically. An untranslated key falls back to Spanish, so a partial
+translation never breaks anything.
+
 ## License
 
 [GPL-3.0](LICENSE). You may use, study, modify and redistribute the program; if
