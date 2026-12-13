@@ -1,0 +1,30 @@
+; Ejemplo de preset por modelo para llama-router.
+;
+; Copia este fichero como models.ini junto al ejecutable, o deja que la app lo
+; genere sola con los botones Vision y Parametros.
+;
+; - Las rutas son relativas a la carpeta de llama.cpp (la app arranca ahi).
+; - Una clave que no pongas significa "valor por defecto de llama.cpp".
+; - La clave es el argumento de llama-server sin las rayas: ctx-size, n-cpu-moe,
+;   cache-type-v, temp...
+; - Tiene que guardarse en UTF-8 SIN BOM.
+
+version = 1
+
+[Qwen3.5-4B-Q4_K_M]
+; proyector de vision para este modelo
+mmproj = Models/mmproj-Qwen3.5-4B-BF16.gguf
+; contexto fijo (si se omite, --fit lo ajusta a la VRAM disponible)
+ctx-size = 32768
+; contexto mas barato en VRAM
+cache-type-k = q8_0
+cache-type-v = q8_0
+
+[Qwen3.5-9B-Q4_K_M]
+mmproj = Models/mmproj-BF16.gguf
+ctx-size = 65536
+
+[gemma-4-26B-A4B-it-qat-UD-Q4_K_XL]
+; modelo MoE: dejar 24 capas de expertos en CPU da mucho mas contexto
+n-cpu-moe = 24
+ctx-size = 32768

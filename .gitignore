@@ -1,0 +1,22 @@
+# Ficheros generados o propios de cada equipo
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+
+# Configuracion y datos locales (rutas, cache de VRAM, presets)
+llama-router.json
+models.ini
+vision.ini
+logs/
+*.log
+
+# Scripts temporales de prueba
+_*.py
+_*.png
+
+# Sistema
+Thumbs.db
+desktop.ini
+.DS_Store
