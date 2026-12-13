@@ -25,6 +25,8 @@ new models appear, and tune each model's load parameters.
 - **Per-model parameters**: context, GPU layers, Flash Attention, KV cache,
   MoE/FFN layers on the CPU, slots, sampling… plus a free-form area for any
   `llama-server` option.
+- **VU-meter gauges** for RAM, VRAM in use and GPU utilization, live, read
+  through the Windows API (no dependencies).
 - **Incremental VRAM measurement**: `llama.cpp` only measures models when given
   `--models-memory-margin`, and then it measures **all** of them. The app passes
   it only when some model has not been measured yet, so later starts are instant.

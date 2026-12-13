@@ -25,6 +25,8 @@ aparecen modelos nuevos y permite ajustar los parámetros de carga de cada uno.
 - **Parámetros por modelo**: editor de contexto, capas en GPU, Flash Attention,
   KV cache, capas MoE/FFN en CPU, slots, sampling… más una zona libre para
   cualquier opción de `llama-server`.
+- **Medidores tipo vúmetro** de RAM, VRAM en uso y utilización de GPU, en vivo,
+  leídos con la API de Windows (sin dependencias).
 - **Medición incremental de VRAM**: `llama.cpp` solo mide los modelos si se le
   pasa `--models-memory-margin`, y entonces los mide **todos**. La app solo lo
   pasa cuando hay algún modelo sin medir, así que los arranques siguientes son
@@ -35,6 +37,10 @@ aparecen modelos nuevos y permite ajustar los parámetros de carga de cada uno.
 | Parámetros por modelo | Casilla de visión |
 |---|---|
 | ![Parámetros](screenshots/parametros.png) | ![Visión](screenshots/check-vision.png) |
+
+Medidores de RAM, VRAM y GPU:
+
+![Medidores](screenshots/medidores.png)
 
 ## Requisitos
 

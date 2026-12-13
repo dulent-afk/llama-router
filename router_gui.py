@@ -16,6 +16,7 @@ Se distribuye con la esperanza de que sea util, pero SIN NINGUNA GARANTIA.
 Consulta el fichero LICENSE para los detalles.
 """
 
+import ctypes
 import difflib
 import json
 import os
@@ -33,7 +34,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 APP_TITLE = "llama.cpp Router - Control"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 
 # ------------------------------------------------------------------ paleta
 BG       = "#1e1e22"
@@ -473,6 +474,225 @@ class JobGuard:
         self.ok = False
 
 
+# ------------------------------------------------------------------ medidores
+class _GUID(ctypes.Structure):
+    _fields_ = [("Data1", ctypes.c_uint32), ("Data2", ctypes.c_uint16),
+                ("Data3", ctypes.c_uint16), ("Data4", ctypes.c_ubyte * 8)]
+
+
+class _LUID(ctypes.Structure):
+    _fields_ = [("LowPart", ctypes.c_uint32), ("HighPart", ctypes.c_int32)]
+
+
+class _DXGI_MEM_INFO(ctypes.Structure):
+    _fields_ = [("Budget", ctypes.c_uint64), ("CurrentUsage", ctypes.c_uint64),
+                ("AvailableForReservation", ctypes.c_uint64),
+                ("CurrentReservation", ctypes.c_uint64)]
+
+
+class _DXGI_ADAPTER_DESC1(ctypes.Structure):
+    _fields_ = [("Description", ctypes.c_wchar * 128),
+                ("VendorId", ctypes.c_uint), ("DeviceId", ctypes.c_uint),
+                ("SubSysId", ctypes.c_uint), ("Revision", ctypes.c_uint),
+                ("DedicatedVideoMemory", ctypes.c_size_t),
+                ("DedicatedSystemMemory", ctypes.c_size_t),
+                ("SharedSystemMemory", ctypes.c_size_t),
+                ("AdapterLuid", _LUID), ("Flags", ctypes.c_uint)]
+
+
+class _PDH_VALUE(ctypes.Structure):
+    _fields_ = [("CStatus", ctypes.c_uint32), ("value", ctypes.c_int64)]
+
+
+class _PDH_VALUE_D(ctypes.Structure):
+    _fields_ = [("CStatus", ctypes.c_uint32), ("value", ctypes.c_double)]
+
+
+class _PDH_ITEM_W(ctypes.Structure):
+    _fields_ = [("szName", ctypes.c_wchar_p), ("FmtValue", _PDH_VALUE)]
+
+
+class _PDH_ITEM_D(ctypes.Structure):
+    _fields_ = [("szName", ctypes.c_wchar_p), ("FmtValue", _PDH_VALUE_D)]
+
+
+class SystemMeters:
+    """RAM, VRAM en uso y utilizacion de GPU solo con ctypes (Windows)."""
+
+    PDH_FMT_LARGE = 0x00000400
+    PDH_FMT_DOUBLE = 0x00000200
+    PDH_FMT_NOCAP100 = 0x00008000
+
+    def __init__(self):
+        self.ok = False
+        self.vram_total_mib = None
+        self._gpu_name = ""
+        self._pdh = None
+        self._mem = None
+        self._eng = None
+        self.ram_total_gb = None
+        self.ram_avail_gb = None
+        if os.name != "nt":
+            return
+        try:
+            self._init_dxgi()
+        except Exception:
+            pass
+        try:
+            self._init_pdh()
+        except Exception:
+            self._pdh = None
+        self.ok = (self.vram_total_mib or 0) > 0 or self.ram_total_gb
+        if self.ok:
+            self.read()          # primera muestra (deja listo el rate de GPU)
+
+    # -------------------------------------------------- VRAM total (DXGI)
+    def _init_dxgi(self):
+        import ctypes as C
+        dxgi = C.WinDLL("dxgi")
+        factory = C.c_void_p()
+        iid = _GUID()
+        C.windll.ole32.CLSIDFromString(C.c_wchar_p(
+            "{770aae78-f26f-4dba-a829-253c83d1b387}"), C.byref(iid))
+        if dxgi.CreateDXGIFactory1(C.byref(iid), C.byref(factory)) != 0:
+            return
+        adapter = C.c_void_p()
+
+        def call(ptr, index, restype, argtypes, *args):
+            vtbl = C.cast(ptr, C.POINTER(C.POINTER(C.c_void_p)))[0]
+            fn = C.WINFUNCTYPE(restype, C.c_void_p, *argtypes)(vtbl[index])
+            return fn(ptr, *args)
+
+        if call(factory, 12, C.c_long, [C.c_uint32, C.POINTER(C.c_void_p)],
+                0, C.byref(adapter)) != 0:
+            return
+        desc = _DXGI_ADAPTER_DESC1()
+        call(adapter, 10, C.c_long, [C.POINTER(_DXGI_ADAPTER_DESC1)], C.byref(desc))
+        self._gpu_name = desc.Description or ""
+        if desc.DedicatedVideoMemory:
+            self.vram_total_mib = desc.DedicatedVideoMemory / 1048576
+        self._dxgi = dxgi
+
+    # -------------------------------------------------- uso (PDH)
+    def _init_pdh(self):
+        import ctypes as C
+        pdh = C.WinDLL("pdh")
+        self._pdh = pdh
+        self._mem = C.c_void_p()
+        self._eng = C.c_void_p()
+        q = C.c_void_p()
+        if pdh.PdhOpenQueryW(None, 0, C.byref(q)) != 0:
+            raise OSError("PdhOpenQuery")
+        self._query = q
+        if pdh.PdhAddEnglishCounterW(q, r"\GPU Adapter Memory(*)\Dedicated Usage",
+                                     0, C.byref(self._mem)) != 0:
+            self._mem = None
+        if pdh.PdhAddEnglishCounterW(q, r"\GPU Engine(*)\Utilization Percentage",
+                                     0, C.byref(self._eng)) != 0:
+            self._eng = None
+
+    def _array(self, handle, item_struct, fmt):
+        import ctypes as C
+        size = C.c_uint32(0)
+        count = C.c_uint32(0)
+        if not handle:
+            return []
+        self._pdh.PdhGetFormattedCounterArrayW(handle, fmt, C.byref(size),
+                                               C.byref(count), None)
+        if size.value == 0:
+            return []
+        buf = C.create_string_buffer(size.value)
+        p = C.cast(buf, C.POINTER(item_struct))
+        if self._pdh.PdhGetFormattedCounterArrayW(handle, fmt, C.byref(size),
+                                                  C.byref(count), p) != 0:
+            return []
+        return [p[i].FmtValue.value for i in range(count.value)]
+
+    def _ram(self):
+        import ctypes as C
+
+        class MS(ctypes.Structure):
+            _fields_ = [("dwLength", C.c_uint32), ("dwMemoryLoad", C.c_uint32),
+                        ("ullTotalPhys", C.c_uint64), ("ullAvailPhys", C.c_uint64),
+                        ("ullTotalPageFile", C.c_uint64),
+                        ("ullAvailPageFile", C.c_uint64),
+                        ("ullTotalVirtual", C.c_uint64),
+                        ("ullAvailVirtual", C.c_uint64),
+                        ("ullAvailExtendedVirtual", C.c_uint64)]
+
+        m = MS()
+        m.dwLength = C.sizeof(MS)
+        if C.windll.kernel32.GlobalMemoryStatusEx(C.byref(m)):
+            self.ram_total_gb = m.ullTotalPhys / 1073741824
+            self.ram_avail_gb = m.ullAvailPhys / 1073741824
+
+    def read(self):
+        """Devuelve {'vram': (usado_mib, total_mib), 'gpu': pct, 'ram': (usado, total)}."""
+        self._ram()
+        out = {"gpu_name": self._gpu_name}
+        if self._pdh is not None and self._query is not None:
+            try:
+                self._pdh.PdhCollectQueryData(self._query)
+                vals = self._array(self._mem, _PDH_ITEM_W,
+                                   self.PDH_FMT_LARGE | self.PDH_FMT_NOCAP100)
+                usado = max(vals, default=0) / 1048576
+                out["vram"] = (usado, self.vram_total_mib)
+                eng = self._array(self._eng, _PDH_ITEM_D,
+                                  self.PDH_FMT_DOUBLE | self.PDH_FMT_NOCAP100)
+                out["gpu"] = sum(v for v in eng if isinstance(v, float))
+            except Exception:
+                pass
+        if "vram" not in out and self.vram_total_mib:
+            out["vram"] = (None, self.vram_total_mib)
+        if self.ram_total_gb:
+            out["ram"] = ((self.ram_total_gb - (self.ram_avail_gb or 0)),
+                          self.ram_total_gb)
+        return out
+
+
+class MeterRow:
+    """Barra de segmentos tipo vumetro."""
+
+    SEG = 20
+
+    def __init__(self, parent, label, width=168, height=16):
+        self.frame = tk.Frame(parent, bg=PANEL)
+        tk.Label(self.frame, text=label, bg=PANEL, fg=MUTED,
+                 font=("Segoe UI", 8, "bold")).pack(side="left")
+        self.cv = tk.Canvas(self.frame, width=width, height=height, bg=PANEL,
+                            highlightthickness=0)
+        self.cv.pack(side="left", padx=(8, 8))
+        self.txt = tk.Label(self.frame, text="—", bg=PANEL, fg=TEXT,
+                            font=("Segoe UI", 9))
+        self.txt.pack(side="left")
+        self._w = width
+        self._h = height
+        self._draw(0)
+
+    def _seg_color(self, i):
+        frac = i / (self.SEG - 1)
+        if frac >= 0.85:
+            return RED
+        if frac >= 0.65:
+            return AMBER
+        return GREEN
+
+    def _draw(self, pct):
+        c = self.cv
+        c.delete("all")
+        gap = 2
+        seg_w = (self._w - gap * (self.SEG - 1)) / self.SEG
+        lit = int(round(max(0, min(100, pct)) / 100 * self.SEG))
+        for i in range(self.SEG):
+            x = i * (seg_w + gap)
+            col = self._seg_color(i) if i < lit else "#2a2a32"
+            c.create_rectangle(x, 2, x + seg_w, self._h - 2, fill=col, outline="")
+
+    def set(self, pct, texto):
+        self._draw(pct)
+        self.txt.configure(text=texto)
+
+
 # ------------------------------------------------------------------ app
 class RouterApp(tk.Tk):
     def __init__(self):
@@ -506,6 +726,9 @@ class RouterApp(tk.Tk):
         self.q = queue.Queue()
         self._alive = True
         self._after_id = None
+        self._measure_pending = False
+        self._fast_boot = False
+        self.meters = SystemMeters()
         self._autorestart_armed = False
         self.job = None
         self.stopping = False
@@ -569,6 +792,24 @@ class RouterApp(tk.Tk):
         self.lbl_state.pack(side="left")
         self.lbl_meta = tk.Label(head, text="", bg=PANEL, fg=MUTED, font=FONT_SM)
         self.lbl_meta.pack(side="left", padx=(24, 0))
+
+        # --- vumetros: RAM / VRAM / utilizacion de GPU
+        self.meters_frame = tk.Frame(self, bg=PANEL, height=54)
+        self.meters_frame.pack(fill="x")
+        self.meters_frame.pack_propagate(False)
+        self.m_ram = self.m_vram = self.m_gpu = None
+        if self.meters.ok:
+            self.m_ram = MeterRow(self.meters_frame, T("RAM"))
+            self.m_ram.frame.pack(side="left", padx=(18, 24), pady=11)
+            self.m_vram = MeterRow(self.meters_frame, T("VRAM"))
+            self.m_vram.frame.pack(side="left", padx=(0, 24), pady=11)
+            self.m_gpu = MeterRow(self.meters_frame, T("GPU"))
+            self.m_gpu.frame.pack(side="left", pady=11)
+            tk.Label(self.meters_frame, text=self.meters._gpu_name, bg=PANEL,
+                     fg=DIM, font=("Segoe UI", 8)).pack(side="right", padx=18)
+            self._update_meters(self.meters.read())
+        else:
+            self.meters_frame.pack_forget()
 
         # --- banner
         self.banner = tk.Frame(self, bg=AMBER_BG, height=64)
@@ -724,6 +965,27 @@ class RouterApp(tk.Tk):
                               total=devs[0].get("total_mib", "-")))
         bits.append(T("Modelos {n}", n=len(self.scan_groups)))
         return "   \u00b7   ".join(bits)
+
+    def _update_meters(self, data):
+        """Pinta los vumetros con una lectura de SystemMeters."""
+        if not data:
+            return
+        v = data.get("vram")
+        if v and self.m_vram is not None:
+            usado, total = v
+            if total:
+                pct = (usado or 0) / total * 100.0
+                txt = (f"{usado:,.0f} / {total:,.0f} MiB".replace(",", "."))
+                self.m_vram.set(pct, txt)
+        r = data.get("ram")
+        if r and self.m_ram is not None:
+            usado, total = r
+            pct = (usado / total * 100.0) if total else 0.0
+            txt = f"{usado:.1f} / {total:.1f} GB".replace(".", ",")
+            self.m_ram.set(pct, txt)
+        g = data.get("gpu")
+        if g is not None and self.m_gpu is not None:
+            self.m_gpu.set(g, f"{g:.0f} %")
 
     # -------------------------------------------------------------- acciones
     def start(self):
@@ -971,6 +1233,7 @@ class RouterApp(tk.Tk):
                     self.q.put(("scan", groups, orphans))
                     last_scan = now
                 self.q.put(("log", self._read_log_delta()))
+                self.q.put(("meters", self.meters.read()))
             except Exception:
                 pass
             time.sleep(1.1)
@@ -1007,6 +1270,8 @@ class RouterApp(tk.Tk):
                     self._on_exited(item[1])
                 elif kind == "log":
                     self._append_log(item[1])
+                elif kind == "meters":
+                    self._update_meters(item[1])
         except queue.Empty:
             pass
         self._after_id = self.after(120, self._drain_queue)

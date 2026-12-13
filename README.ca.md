@@ -26,6 +26,8 @@ cadascun.
 - **Paràmetres per model**: editor de context, capes a la GPU, Flash Attention,
   memòria cau KV, capes MoE/FFN a la CPU, slots, mostreig… i una àrea lliure per
   a qualsevol opció de `llama-server`.
+- **Mesuradors tipus vu** de RAM, VRAM en ús i utilització de la GPU, en directe,
+  llegits amb l'API de Windows (sense dependències).
 - **Mesura incremental de VRAM**: `llama.cpp` només mesura els models si se li
   passa `--models-memory-margin`, i llavors els mesura **tots**. L'aplicació
   només el passa quan hi ha algun model sense mesurar, així que els arrencaments
