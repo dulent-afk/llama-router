@@ -1,5 +1,7 @@
 # llama-router
 
+**Español** · [English](README.en.md) · [Català](README.ca.md)
+
 Interfaz de escritorio para Windows que controla **llama.cpp en modo router**:
 arranca y para el servidor, lista los modelos con sus capacidades, avisa cuando
 aparecen modelos nuevos y permite ajustar los parámetros de carga de cada uno.
