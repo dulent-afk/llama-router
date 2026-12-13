@@ -33,7 +33,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 APP_TITLE = "llama.cpp Router - Control"
-APP_VERSION = "1.0"
+APP_VERSION = "1.1.0"
 
 # ------------------------------------------------------------------ paleta
 BG       = "#1e1e22"
@@ -510,7 +510,7 @@ class RouterApp(tk.Tk):
         self.job = None
         self.stopping = False
 
-        self.title(APP_TITLE)
+        self.title(f"{APP_TITLE}  v{APP_VERSION}")
         self.geometry(self.cfg.get("geometry", "1180x820"))
         self.minsize(980, 640)
         self.configure(bg=BG)
