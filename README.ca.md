@@ -122,6 +122,31 @@ copia al directori pare.
 - El mode router de llama.cpp no s'ha d'exposar a xarxes no fiables. L'aplicació
   escolta a `127.0.0.1` per defecte.
 
+## GPU o CPU: el que cal saber
+
+Aquests dos ajustos decideixen si un model corre a la GPU o s'arrossega a la CPU.
+Si algun cop respon lent i la CPU es posa al 100 %, és això.
+
+- **`n-gpu-layers = 99` sempre.** Força totes les capes a la GPU. Sense això, si
+  el `ctx-size` fixat no cap a la VRAM, `--fit` redueix l'offload *en silenci* i
+  el model comença a calcular a la CPU.
+- **Res de `cache-type-k/v = q8_0` en SYCL.** El flash-attention no hi està
+  suportat: `llama.cpp` avisa amb `Flash Attention over K/V rows not supported,
+  set to disabled`, i sense FA el KV cache quantitzat se'n va a la RAM. Símptoma:
+  2-3 GB de VRAM (només els pesos) i 8 GB de RAM, amb la CPU al 100 %.
+- **`ctx-size` que hi càpiga sencer.** Mesurat en una Arc A770 de 16 GB amb un 4B:
+
+  | `ctx-size` | VRAM | Generació |
+  |---|---|---|
+  | 65 536 | 8,2 GB | 58 tok/s |
+  | 262 144 | 15,1 GB | 58 tok/s, sense marge |
+
+  65 536 és el punt dolç: a 262 144 el búfer de còmput només ocupa 8,8 GB i no
+  queda marge ni per a l'escriptori.
+
+Comprovació: al log d'arrencada ha de dir `offloaded NN/NN layers to GPU` i el
+mesurador de VRAM de l'aplicació ha de pujar molt per sobre de 5 GB.
+
 ## Idiomes
 
 La interfície està disponible en **espanyol, anglès i català**. L'idioma es canvia

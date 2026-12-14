@@ -115,6 +115,31 @@ and copies it to the parent directory.
 - llama.cpp's router mode should not be exposed to untrusted networks. The app
   listens on `127.0.0.1` by default.
 
+## GPU or CPU: what you need to know
+
+Two settings decide whether a model runs on the GPU or crawls on the CPU. If it
+ever answers slowly and the CPU pegs at 100 %, this is why.
+
+- **Always set `n-gpu-layers = 99`.** It forces every layer onto the GPU. Without
+  it, when the pinned `ctx-size` does not fit in VRAM, `--fit` lowers the offload
+  *silently* and the model starts computing on the CPU.
+- **Do not use `cache-type-k/v = q8_0` on SYCL.** Flash attention is not supported
+  there: `llama.cpp` logs `Flash Attention over K/V rows not supported, set to
+  disabled`, and without FA the quantized KV cache is pushed to RAM. Symptom:
+  2-3 GB of VRAM (weights only) and 8 GB of RAM, CPU pegged.
+- **Pick a `ctx-size` that fits entirely.** Measured on a 16 GB Arc A770 with a 4B:
+
+  | `ctx-size` | VRAM | Generation |
+  |---|---|---|
+  | 65 536 | 8.2 GB | 58 tok/s |
+  | 262 144 | 15.1 GB | 58 tok/s, no headroom |
+
+  65 536 is the sweet spot: at 262 144 the compute buffer alone takes 8.8 GB and
+  nothing is left for the desktop.
+
+Check it: the startup log must say `offloaded NN/NN layers to GPU` and the app's
+VRAM gauge must climb well above 5 GB.
+
 ## Languages
 
 The interface is available in **Spanish, English and Catalan**. Pick one in

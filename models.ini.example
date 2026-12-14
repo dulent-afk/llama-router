@@ -6,25 +6,50 @@
 ; - Las rutas son relativas a la carpeta de llama.cpp (la app arranca ahi).
 ; - Una clave que no pongas significa "valor por defecto de llama.cpp".
 ; - La clave es el argumento de llama-server sin las rayas: ctx-size, n-cpu-moe,
-;   cache-type-v, temp...
+;   temp...
 ; - Tiene que guardarse en UTF-8 SIN BOM.
+;
+; ---------------------------------------------------------------------------
+; GPU o CPU: lo que NO hay que hacer
+; ---------------------------------------------------------------------------
+; 1) Pon SIEMPRE n-gpu-layers = 99. Fuerza todas las capas a la GPU. Sin el,
+;    si el contexto fijado no cabe en la VRAM, --fit reduce el offload EN
+;    SILENCIO y el modelo acaba calculando en CPU (lento, y sin avisar).
+;
+; 2) NO uses cache-type-k / cache-type-v = q8_0 en builds SYCL. En SYCL el
+;    flash-attention no esta soportado para estos modelos: llama.cpp lo
+;    desactiva ("Flash Attention over K/V rows not supported, set to disabled")
+;    y, sin FA, el KV cache cuantizado se va a la RAM. Sintoma: solo 2-3 GB de
+;    VRAM (los pesos) y 8 GB de RAM, con la CPU al 100 %.
+;    Usa f16 (no pongas la clave).
+;
+; 3) ctx-size tiene que caber ENTERO en la VRAM, con margen. En una Arc A770
+;    de 16 GB con un 4B: 65536 -> 8,2 GB (58 tok/s); 262144 -> 15,1 GB (sin
+;    margen ni para el escritorio). 65536 es el punto dulce.
+;
+; Comprobacion rapida: en el log debe poner "offloaded NN/NN layers to GPU" y
+; el medidor de VRAM de la app tiene que subir muy por encima de 5 GB.
 
 version = 1
 
 [Qwen3.5-4B-Q4_K_M]
 ; proyector de vision para este modelo
 mmproj = Models/mmproj-Qwen3.5-4B-BF16.gguf
-; contexto fijo (si se omite, --fit lo ajusta a la VRAM disponible)
-ctx-size = 32768
-; contexto mas barato en VRAM
-cache-type-k = q8_0
-cache-type-v = q8_0
+; contexto fijo: si lo omites, --fit lo ajusta solo (pero puede bajar el offload)
+ctx-size = 65536
+n-gpu-layers = 99
 
 [Qwen3.5-9B-Q4_K_M]
 mmproj = Models/mmproj-BF16.gguf
 ctx-size = 65536
+n-gpu-layers = 99
 
 [gemma-4-26B-A4B-it-qat-UD-Q4_K_XL]
-; modelo MoE: dejar 24 capas de expertos en CPU da mucho mas contexto
-n-cpu-moe = 24
-ctx-size = 32768
+; MoE de 13,3 GB: apenas queda VRAM para contexto si va entero a la GPU
+ctx-size = 4096
+n-gpu-layers = 99
+;
+; Alternativa si prefieres contexto grande aceptando que los expertos usen la
+; CPU (mucho mas lento): comenta las dos lineas de arriba y usa estas.
+; n-cpu-moe = 24
+; ctx-size = 32768
