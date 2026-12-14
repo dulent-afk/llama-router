@@ -122,6 +122,33 @@ copia al directori pare.
 - El mode router de llama.cpp no s'ha d'exposar a xarxes no fiables. L'aplicació
   escolta a `127.0.0.1` per defecte.
 
+## Fer-lo servir des d'un agent (Harness / DSH)
+
+El router parla una API compatible amb OpenAI a `http://127.0.0.1:8080/v1`. En
+mode router els **ids de model són els noms de la carpeta**, sense ruta ni
+`.gguf` (per exemple `Qwen3.5-9B-Q4_K_M`).
+
+A Harness: **Configuració → Models → API de model personalitzada**:
+
+| Camp | Valor |
+|---|---|
+| API | OpenAI Chat Completions |
+| URL base | `http://127.0.0.1:8080/v1` |
+| Clau | qualsevol (llama.cpp la ignora) |
+| Catàleg | *Fetch available models* amb el router ja engegat |
+
+Per cada model declara `contextWindow` igual al `ctx-size` de `models.ini`,
+`maxTokens` 8192 (la resta queda per al prompt) i `input: [text, image]` als que
+portin `mmproj`.
+
+Dos avisos:
+
+- **No tots els models emeten `tool_calls`.** Provats i funcionant: Qwen3.5 (4B i
+  9B) i Gemma 4. **DeepSeek-Coder-V2-Lite no**: la seva plantilla no té eines,
+  així que respon en prosa i un agent no el pot fer servir.
+- El router **no arrenca sol**: si Harness no rep resposta, comprova que
+  l'aplicació està en marxa amb el router iniciat.
+
 ## GPU o CPU: el que cal saber
 
 Aquests dos ajustos decideixen si un model corre a la GPU o s'arrossega a la CPU.

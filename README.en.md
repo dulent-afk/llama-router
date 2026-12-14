@@ -115,6 +115,33 @@ and copies it to the parent directory.
 - llama.cpp's router mode should not be exposed to untrusted networks. The app
   listens on `127.0.0.1` by default.
 
+## Using it from an agent (Harness / DSH)
+
+The router speaks an OpenAI-compatible API on `http://127.0.0.1:8080/v1`. In
+router mode the **model ids are the folder names**, with no path and no `.gguf`
+(for example `Qwen3.5-9B-Q4_K_M`).
+
+In Harness: **Settings → Models → Custom model API**:
+
+| Field | Value |
+|---|---|
+| API | OpenAI Chat Completions |
+| Base URL | `http://127.0.0.1:8080/v1` |
+| Key | anything (llama.cpp ignores it) |
+| Catalog | *Fetch available models* with the router already running |
+
+For each model set `contextWindow` equal to the `ctx-size` in `models.ini`,
+`maxTokens` 8192 (the rest stays free for the prompt) and `input: [text, image]`
+on the ones that ship an `mmproj`.
+
+Two warnings:
+
+- **Not every model emits `tool_calls`.** Tested and working: Qwen3.5 (4B and 9B)
+  and Gemma 4. **DeepSeek-Coder-V2-Lite does not**: its template has no tools, so
+  it answers in prose and an agent cannot use it.
+- The router **does not start itself**: if Harness gets no answer, check that the
+  app is running with the router started.
+
 ## GPU or CPU: what you need to know
 
 Two settings decide whether a model runs on the GPU or crawls on the CPU. If it
